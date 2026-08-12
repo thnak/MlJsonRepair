@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # x86_64, GCC — the other common Linux toolchain for the SSE2/AVX2
+          # + __builtin_cpu_supports dispatch path.
+          - name: ubuntu-gcc
+            os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+
+          # x86_64, Clang — same dispatch path, different compiler.
+          - name: ubuntu-clang
+            os: ubuntu-latest
+            cc: clang
+            cxx: clang++
+
+          # x86_64, real MSVC (cl.exe) — the /arch:AVX2-per-TU object-library
+          # split and the __cpuid/__cpuidex/_xgetbv dispatch path only build
+          # under the actual MSVC frontend, not clang-cl.
+          - name: windows-msvc
+            os: windows-latest
+
+          # arm64 (Apple Silicon) — the only job in this matrix that
+          # actually compiles and runs the NEON classify kernel.
+          - name: macos-clang-arm64
+            os: macos-latest
+            cc: clang
+            cxx: clang++
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        if: runner.os == 'macOS'
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Configure (Unix)
+        if: runner.os != 'Windows'
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Configure (Windows, MSVC)
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build --build-config Release --output-on-failure
+
+  benchmarks-compile-check:
+    name: benchmarks compile (not run) on every push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DMLJSONREPAIR_BUILD_TESTS=OFF -DMLJSONREPAIR_BUILD_EXAMPLES=OFF
+          -DMLJSONREPAIR_BUILD_BENCHMARKS=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
