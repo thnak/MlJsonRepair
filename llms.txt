@@ -1,0 +1,57 @@
+# MlJsonRepair
+
+> A C++23 library that repairs malformed JSON produced by LLMs — schema-aware, streaming, SIMD-accelerated — via an iterative rule-based repair loop and a fluent, reusable builder API.
+
+MlJsonRepair parses JSON with a strict recursive-descent parser; when that
+parser fails, `RepairEngine` catches the error, asks a prioritized list of
+`RepairRule`s to explain it, applies the first matching fix, and re-parses
+from scratch. It repeats until the document is valid, no rule can explain
+the remaining error, or a fix would reverse an earlier one (cycle
+detection), or `max_iterations` is hit. An optional JSON Schema subset
+(`type`/`required`/`properties`/`items`/`enum`) is compiled once via
+`Repairer::builder()...build()` and consulted to resolve repairs a
+schema-blind pass cannot make on its own — e.g. filling a dangling object
+value (`{"age":` with nothing after the colon) with a type- or
+enum-appropriate default instead of `null`. Byte-level scanning is
+runtime-dispatched to SSE2/AVX2 (x86) or NEON (ARM) SIMD kernels, verified
+against a scalar reference in differential tests, with the scalar path
+always available as a fallback. Streaming input goes through
+`StreamingRepairer::feed()`/`finish()`; `feed()` only ever reports a
+`WellFormed`/`Pending` status via a plain strict-parse check and never
+invokes the repair loop, so a truncation-style fix (auto-closing a string,
+filling a missing value) can never fire on data that just hasn't arrived yet
+— only an explicit `finish()` call runs it, because only the caller's
+transport knows when no more data is coming.
+
+## Docs
+
+- [README](README.md): features, a minimal usage example, build instructions and CMake options.
+- [Architecture](docs/ARCHITECTURE.md): data flow, the repair loop's termination/rule-ordering rules, SIMD dispatch mechanism, the schema subset, and the streaming contract — written for anyone extending the library, not just using it.
+
+## Public headers
+
+- [mljsonrepair.hpp](include/mljsonrepair/mljsonrepair.hpp): umbrella header re-exporting the whole public API.
+- [repairer.hpp](include/mljsonrepair/repairer.hpp): `Repairer`, `RepairerBuilder`, `StreamingRepairer`, `RepairResult`, `FeedStatus` — the main entry points.
+- [value.hpp](include/mljsonrepair/value.hpp): the `JsonValue` DOM type and `JsonType`.
+- [schema.hpp](include/mljsonrepair/schema.hpp): `CompiledSchema`, `SchemaType`, `SchemaError`.
+- [buffer.hpp](include/mljsonrepair/buffer.hpp): `StreamBuffer`, the growable byte buffer streaming input accumulates into.
+- [lexer.hpp](include/mljsonrepair/lexer.hpp): `parse_strict()` and `ParseError`, the strict lexer/parser everything else sits on top of.
+- [repair/engine.hpp](include/mljsonrepair/repair/engine.hpp): `RepairEngine`, the fixed-point repair loop.
+- [repair/rule.hpp](include/mljsonrepair/repair/rule.hpp): the `RepairRule` interface and `RuleContext` every rule receives.
+- [repair/rules/rules.hpp](include/mljsonrepair/repair/rules/rules.hpp): the built-in rule classes and `default_rules()`.
+- [simd/classify.hpp](include/mljsonrepair/simd/classify.hpp): `classify_chunk()`, `Backend`, `force_backend()`, `backend_available()`.
+
+## Examples
+
+- [basic_repair.cpp](examples/basic_repair.cpp): one-shot repair of a JSON blob combining several defects at once.
+- [streaming_llm.cpp](examples/streaming_llm.cpp): a chunked `feed()`/`finish()` session simulating an LLM response stream that cuts off mid-document.
+- [agent_tool_call.cpp](examples/agent_tool_call.cpp): the pattern the fluent builder API exists for — one `Repairer` built once per tool schema, reused across many simulated tool-call responses.
+
+## Tests
+
+- [tests/](tests): one Catch2 file per layer (`test_buffer`, `test_lexer`, `test_repair_rules`, `test_simd_classify`, `test_schema`, `test_streaming`, `test_repairer_api`) — run with `ctest --test-dir build` after building.
+
+## Optional
+
+- [LICENSE](LICENSE): MIT.
+- [CMakeLists.txt](CMakeLists.txt): root build configuration and options (`MLJSONREPAIR_BUILD_TESTS`, `MLJSONREPAIR_BUILD_EXAMPLES`, `MLJSONREPAIR_ENABLE_SIMD`, `MLJSONREPAIR_FORCE_SCALAR`).

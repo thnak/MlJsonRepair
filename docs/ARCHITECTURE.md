@@ -1,0 +1,198 @@
+# Architecture
+
+This document explains how MlJsonRepair is put together and why, for anyone
+extending the library (a new repair rule, a new SIMD backend, more of the
+JSON Schema spec) rather than just using it.
+
+## Data flow
+
+```
+StreamBuffer (raw bytes)
+      │
+      ▼
+simd::classify_chunk()   — per-byte structural classification, SIMD-dispatched
+      │
+      ▼
+Lexer::tokenize()        — token stream; throws ParseError with a byte offset
+      │                     on the first malformed token
+      ▼
+Parser (in lexer.cpp)    — recursive descent, builds JsonValue or rethrows
+      │                     the ParseError with its offset intact
+      ▼
+RepairEngine::repair()   — catches ParseError, asks each RepairRule in turn
+      │                     to explain it, applies the first fix that
+      │                     matches, re-parses from scratch, repeats
+      ▼
+RepairResult             — { JsonValue value; vector<RepairNote> repairs;
+                              bool was_malformed; }
+```
+
+`Repairer` and `StreamingRepairer` (`repairer.hpp`) are the public façade over
+`RepairEngine`; `RepairerBuilder` compiles an optional `CompiledSchema`
+exactly once and hands both the schema pointer and `max_iterations` to
+`RepairEngine`'s constructor.
+
+## The repair loop
+
+`RepairEngine::repair()` (`src/repair/engine.cpp`) is a plain loop, not the
+generic "collect all anomalies, apply an edit script" machinery you might
+expect from a document like this. That's deliberate: `parse_strict()` (the
+strict lexer/parser) reports exactly one error location per attempt, so each
+pass has exactly one anomaly to fix. The loop is:
+
+1. Try `parse_strict(working)`. Success → done, return the value plus every
+   `RepairNote` collected so far.
+2. On `ParseError`, build a `RuleContext { text, error_offset, error_message,
+   schema }` and ask each rule in `default_rules()`'s priority order for a
+   `CandidateFix` via `try_fix()`. First match wins.
+3. No rule matched → rethrow the original `ParseError` unchanged. The caller
+   sees exactly what the strict parser saw.
+4. A rule matched → splice its fix into `working` (`substr` + replacement +
+   `substr`, not an in-place mutation) and loop back to step 1, i.e. **fully
+   re-lex from scratch**.
+
+Because only one edit ever lands per pass, there's no "apply an edit script
+back-to-front to avoid stale offsets" problem to solve — the buffer is
+never mutated out from under a set of offsets computed against an older
+version of itself. Re-lexing the whole (small, LLM-response-sized) buffer
+every pass is simpler than incremental re-lexing and was chosen for that
+reason, not for performance.
+
+### Termination
+
+Two independent guards, both in `RepairEngine::repair()`:
+
+- **`max_iterations`** (configurable via `RepairerBuilder::max_iterations()`,
+  default 8): a hard cap.
+- **Cycle detection**: every `working` buffer value seen this session is
+  recorded in an `unordered_set<string>`. If a fix ever produces a buffer
+  state already seen, that's proof no progress is being made (two rules
+  fighting each other, or a rule oscillating) — this throws immediately with
+  a "detected a cycle" message rather than spinning until `max_iterations`.
+
+## Rule priority
+
+`default_rules()` (`src/repair/rules/registry.cpp`) returns rules in a fixed
+order; the first one whose `try_fix()` doesn't return `nullopt` wins. Order
+matters where two rules could plausibly both match the same `error_offset`:
+
+1. `UnterminatedStringRule` — keys off the exact message `"unterminated
+   string"`, which by construction only fires when a string ran to literal
+   end-of-input.
+2. `TrailingCommaRule`
+3. `TrailingGarbageRule` — doesn't pattern-match a message at all; it
+   speculatively re-parses `text.substr(0, error_offset)` and fires only if
+   *that* parses cleanly on its own. (An earlier version matched on the
+   parser's `"expected end of input"` message, but trailing prose containing
+   e.g. an apostrophe fails at the *lexer* stage instead, as `"unexpected
+   character"` — the re-parse check is the general form of both cases.)
+4. `MarkdownFenceOpenRule`
+5. `CommentRule`
+6. `SingleQuotedStringRule`
+7. `PythonLiteralRule`
+8. `UnquotedKeyRule`
+9. `MissingValueRule` — schema-guided (see below). Must run before #10:
+   both can trigger on the same "ran out of input" `error_offset`, but only
+   this rule notices a dangling `:` and fills the missing value; #10 would
+   just close brackets around it and leave the colon still invalid.
+10. `UnbalancedBracketsRule` — the general fallback: scans the whole buffer
+    with a bracket-matching stack (skipping string contents) and appends
+    whatever closers are missing, all in one fix regardless of nesting depth.
+
+A change worth remembering: fixing an array's dangling trailing comma at
+end-of-input (`[1,2,`) isn't handled by a dedicated rule. `UnbalancedBracketsRule`
+closes it to `[1,2,]` first, then `TrailingCommaRule` cleans up the resulting
+`,]` on the *next* pass. Two ordinary passes compose into the right answer
+without any rule needing to know about the other.
+
+## SIMD dispatch
+
+`simd::classify_chunk()` (declared in `include/mljsonrepair/simd/classify.hpp`)
+is a small state machine over which per-ISA kernel actually runs:
+
+- Kernels live in `src/simd/classify_{scalar,sse2,avx2,neon}.cpp`, each
+  implementing `mljsonrepair::simd::detail::classify_chunk_<isa>()`
+  (declared in the private header `src/simd/backends.hpp`, not installed).
+- `src/simd/dispatch.cpp` picks one at runtime: `__builtin_cpu_supports`
+  on GCC/Clang, `__cpuid`/`__cpuidex` + `_xgetbv` (to confirm the *OS* has
+  enabled AVX state saving, not just that the CPU reports it) on MSVC. The
+  choice is cached in a function-local `static` (thread-safe init, computed
+  once).
+- `force_backend(Backend)` overrides the cached choice for testing;
+  `backend_available(Backend)` reports whether a given backend was both
+  compiled in and is usable on the current CPU. `tests/test_simd_classify.cpp`
+  runs the same input through every compiled-in backend and diffs the
+  output against the scalar reference — this is the test that actually
+  proves the SIMD kernels are correct, not just fast.
+- Per-ISA object libraries in `src/CMakeLists.txt` exist because MSVC has no
+  per-function `target("avx2")` attribute the way GCC/Clang do — `/arch:AVX2`
+  only applies at translation-unit granularity, so each ISA needs its own
+  `.cpp` file compiled as its own CMake `OBJECT` library with its own flags.
+  An architecture the build isn't targeting (e.g. NEON object files on an
+  x86 build) is excluded from the build graph entirely via
+  `cmake/DetectArch.cmake`, rather than compiled and `#ifdef`-guarded.
+
+SSE2 classifies via `_mm_cmpeq_epi8` + `_mm_movemask_epi8` into 16-bit masks,
+then does 16 cheap bit tests per chunk to assign a `ByteClass` — SSE2 alone
+has no per-lane blend instruction (that's SSE4.1's `pblendvb`). AVX2 and NEON
+both classify fully in vector form via `_mm256_blendv_epi8` /
+`vbslq_u8` respectively, with no scalar bit-testing loop.
+
+## Schema subset and disambiguation
+
+`CompiledSchema` (`schema.hpp`/`schema.cpp`) parses a JSON Schema *subset* —
+`type`, `required`, `properties`, `items`, `enum` — into an immutable tree of
+`shared_ptr<const CompiledSchema>` nodes. `$ref`, `allOf`, `anyOf`, `oneOf`,
+and `not` are explicitly rejected with `SchemaError` rather than silently
+ignored, so a schema author never has a false sense that an unsupported
+constraint is being enforced.
+
+`RepairerBuilder::build()` calls `CompiledSchema::parse()` exactly once — this
+is what makes a `Repairer` cheap to build once (e.g. at agent/tool
+registration time) and reuse across every subsequent `repair()` call without
+re-paying parse cost.
+
+Right now exactly one rule consults the schema: `MissingValueRule`
+(`src/repair/rules/schema_rules.cpp`). It fires on a dangling object value —
+a `:` immediately followed by end-of-input, e.g. `{"a":1,"b":` — a pattern no
+bracket-balancing or comma-trimming rule can repair, because there is no
+value to complete, only one to invent. It walks back from the colon to find
+the key's raw text, looks it up via `schema->property(key)`, and picks a
+default: the schema's first enum value if it has one, else a value matching
+its first listed type (`""`, `0`, `false`, `[]`, `{}`, `null`), or plain
+`null` if there's no schema or no matching property. This intentionally only
+resolves **root-level** property names — extending it to nested paths would
+need `RuleContext` to carry a JSON-pointer path, which nothing currently
+tracks.
+
+## Streaming contract
+
+`StreamingRepairer::feed()` and `finish()` (`repairer.cpp`) are the one place
+in the codebase where an architectural rule is enforced structurally rather
+than by convention: `feed()` calls `parse_strict()` directly and only ever
+returns a `FeedStatus` (`WellFormed` / `Pending`); it has no code path that
+invokes `RepairEngine`, so it is *impossible* for it to apply a
+truncation-style repair (auto-closing a string, filling a dangling value)
+just because a chunk boundary happens to land mid-token. Only `finish()`
+calls `run_repair()`. Deciding when no more data is coming — an explicit
+end-of-stream signal, an idle timeout, a closed connection — is left to the
+caller, since only the caller's transport actually knows that; the library
+does not guess.
+
+`feed()` re-parses the entire buffered-so-far text on every call to compute
+its status. For many small chunks this is `O(n²)` total, which is the same
+simplicity-over-incremental-parsing tradeoff the repair loop makes, and is
+acceptable for the LLM-response-sized payloads this library targets — see
+the comment above `StreamingRepairer::feed()` in `repairer.cpp` if that
+tradeoff ever needs revisiting for larger documents.
+
+## Testing strategy
+
+Each layer has its own Catch2 file under `tests/`, matching the data-flow
+order above: `test_buffer.cpp`, `test_lexer.cpp` (strict-parse correctness,
+including malformed-input rejection), `test_repair_rules.cpp` (one fixture
+per defect class, plus a combined-defects case and cycle/`max_iterations`
+edge cases), `test_simd_classify.cpp` (differential — every compiled-in
+backend against scalar), `test_schema.cpp`, `test_streaming.cpp`, and
+`test_repairer_api.cpp` (the public façade: builder chaining, reuse,
+copyability).
