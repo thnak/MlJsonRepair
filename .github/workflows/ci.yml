@@ -29,9 +29,15 @@ jobs:
 
           # x86_64, real MSVC (cl.exe) — the /arch:AVX2-per-TU object-library
           # split and the __cpuid/__cpuidex/_xgetbv dispatch path only build
-          # under the actual MSVC frontend, not clang-cl.
+          # under the actual MSVC frontend, not clang-cl. Uses Ninja (via
+          # ilammy/msvc-dev-cmd to put cl.exe on PATH with the right
+          # INCLUDE/LIB env vars) rather than a hardcoded `-G "Visual Studio
+          # NN YYYY"` generator name, which broke once the runner image
+          # moved to a newer Visual Studio than whatever was hardcoded here.
           - name: windows-msvc
             os: windows-latest
+            cc: cl
+            cxx: cl
 
           # arm64 (Apple Silicon) — the only job in this matrix that
           # actually compiles and runs the NEON classify kernel.
@@ -49,32 +55,38 @@ jobs:
         with:
           xcode-version: latest-stable
 
-      - name: Configure (Unix)
-        if: runner.os != 'Windows'
+      - name: Set up MSVC developer environment
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v4
+
+      - name: Configure
         env:
           CC: ${{ matrix.cc }}
           CXX: ${{ matrix.cxx }}
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-
-      - name: Configure (Windows, MSVC)
-        if: runner.os == 'Windows'
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel
 
       - name: Test
-        run: ctest --test-dir build --build-config Release --output-on-failure
+        run: ctest --test-dir build --output-on-failure
 
   benchmarks-compile-check:
     name: benchmarks compile (not run) on every push
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Set up Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v4
       - name: Configure
         run: >
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DMLJSONREPAIR_BUILD_TESTS=OFF -DMLJSONREPAIR_BUILD_EXAMPLES=OFF
           -DMLJSONREPAIR_BUILD_BENCHMARKS=ON
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel
