@@ -279,10 +279,16 @@ private:
     }
 
     JsonValue parse_object() {
+        const Token& open = peek();
+        if (depth_ >= kMaxNestingDepth) {
+            throw ParseError("maximum nesting depth exceeded", open.range.begin);
+        }
+        ++depth_;
         expect(TokenType::ObjectStart, "'{'");
         JsonObject members;
         if (peek().type == TokenType::ObjectEnd) {
             advance();
+            --depth_;
             return JsonValue(std::move(members));
         }
         while (true) {
@@ -301,14 +307,21 @@ private:
             break;
         }
         expect(TokenType::ObjectEnd, "'}'");
+        --depth_;
         return JsonValue(std::move(members));
     }
 
     JsonValue parse_array() {
+        const Token& open = peek();
+        if (depth_ >= kMaxNestingDepth) {
+            throw ParseError("maximum nesting depth exceeded", open.range.begin);
+        }
+        ++depth_;
         expect(TokenType::ArrayStart, "'['");
         JsonArray items;
         if (peek().type == TokenType::ArrayEnd) {
             advance();
+            --depth_;
             return JsonValue(std::move(items));
         }
         while (true) {
@@ -320,6 +333,7 @@ private:
             break;
         }
         expect(TokenType::ArrayEnd, "']'");
+        --depth_;
         return JsonValue(std::move(items));
     }
 
@@ -349,8 +363,14 @@ private:
         return value;
     }
 
+    // Bounds parse_value/parse_object/parse_array's mutual recursion so a
+    // deeply nested document (e.g. thousands of "[") fails with a ParseError
+    // instead of exhausting the call stack.
+    static constexpr int kMaxNestingDepth = 512;
+
     std::vector<Token> tokens_;
     std::size_t pos_ = 0;
+    int depth_ = 0;
 };
 
 } // namespace

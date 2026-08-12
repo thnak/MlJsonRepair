@@ -1,6 +1,7 @@
 #include "mljsonrepair/value.hpp"
 
 #include <format>
+#include <stdexcept>
 
 namespace mljsonrepair {
 
@@ -60,6 +61,11 @@ bool JsonValue::operator==(const JsonValue& other) const {
 
 namespace {
 
+// Bounds dump_value's recursion over nested arrays/objects so a deeply
+// nested JsonValue (however it was constructed) fails with an exception
+// instead of exhausting the call stack.
+constexpr int kMaxDumpDepth = 512;
+
 void dump_string(const std::string& text, std::string& out) {
     out.push_back('"');
     for (char c : text) {
@@ -80,7 +86,10 @@ void dump_string(const std::string& text, std::string& out) {
     out.push_back('"');
 }
 
-void dump_value(const JsonValue& value, std::string& out) {
+void dump_value(const JsonValue& value, std::string& out, int depth) {
+    if (depth > kMaxDumpDepth) {
+        throw std::runtime_error("JsonValue::dump: exceeded maximum nesting depth");
+    }
     switch (value.type()) {
         case JsonType::Null:
             out += "null";
@@ -101,7 +110,7 @@ void dump_value(const JsonValue& value, std::string& out) {
                 if (i != 0) {
                     out.push_back(',');
                 }
-                dump_value(items[i], out);
+                dump_value(items[i], out, depth + 1);
             }
             out.push_back(']');
             break;
@@ -115,7 +124,7 @@ void dump_value(const JsonValue& value, std::string& out) {
                 }
                 dump_string(members[i].first, out);
                 out.push_back(':');
-                dump_value(members[i].second, out);
+                dump_value(members[i].second, out, depth + 1);
             }
             out.push_back('}');
             break;
@@ -127,7 +136,7 @@ void dump_value(const JsonValue& value, std::string& out) {
 
 std::string JsonValue::dump() const {
     std::string out;
-    dump_value(*this, out);
+    dump_value(*this, out, 0);
     return out;
 }
 

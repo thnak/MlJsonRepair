@@ -8,6 +8,11 @@ namespace mljsonrepair {
 
 namespace {
 
+// Bounds from_value's recursion over nested "properties"/"items" schema
+// documents so a deeply nested schema fails with a SchemaError instead of
+// exhausting the call stack.
+constexpr int kMaxSchemaDepth = 512;
+
 SchemaType parse_type_name(const std::string& name) {
     if (name == "null") return SchemaType::Null;
     if (name == "boolean") return SchemaType::Boolean;
@@ -21,7 +26,10 @@ SchemaType parse_type_name(const std::string& name) {
 
 } // namespace
 
-CompiledSchema CompiledSchema::from_value(const JsonValue& value) {
+CompiledSchema CompiledSchema::from_value(const JsonValue& value, int depth) {
+    if (depth > kMaxSchemaDepth) {
+        throw SchemaError("schema exceeds maximum nesting depth");
+    }
     if (!value.is_object()) {
         throw SchemaError("schema node must be a JSON object");
     }
@@ -69,12 +77,13 @@ CompiledSchema CompiledSchema::from_value(const JsonValue& value) {
             throw SchemaError("schema 'properties' must be an object");
         }
         for (const auto& [key, sub_schema_value] : properties->as_object()) {
-            schema.properties_.emplace_back(key, std::make_shared<CompiledSchema>(from_value(sub_schema_value)));
+            schema.properties_.emplace_back(
+                key, std::make_shared<CompiledSchema>(from_value(sub_schema_value, depth + 1)));
         }
     }
 
     if (const JsonValue* items = value.find("items")) {
-        schema.items_ = std::make_shared<CompiledSchema>(from_value(*items));
+        schema.items_ = std::make_shared<CompiledSchema>(from_value(*items, depth + 1));
     }
 
     if (const JsonValue* enum_values = value.find("enum")) {

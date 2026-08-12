@@ -51,7 +51,7 @@ public:
 
 private:
     CompiledSchema() = default;
-    static CompiledSchema from_value(const JsonValue& value);
+    static CompiledSchema from_value(const JsonValue& value, int depth = 0);
 
     std::vector<SchemaType> types_;
     std::vector<std::string> required_;
