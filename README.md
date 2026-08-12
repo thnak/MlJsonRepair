@@ -68,6 +68,30 @@ Uses Catch2's built-in `BENCHMARK()` — no separate benchmarking dependency. Th
 
 The benchmark executable isn't registered with `ctest` — it's a manually-run tool, not a correctness check, and its numbers are specific to whatever machine and compiler ran it.
 
+### Measured numbers
+
+One run on the machine this was developed on (Windows, Clang targeting the MSVC ABI, `-O3` Release build) — not a statistically rigorous multi-platform sweep, just real output from `benchmarks/`. Run it yourself before relying on these for capacity planning; numbers will differ by platform and compiler, which is the whole reason this section exists instead of a marketing claim.
+
+**Byte-classification scanning** (1 MiB buffer, `bench_classify.cpp`):
+
+| Backend | Throughput |
+| --- | --- |
+| scalar | ~4.0 GiB/s |
+| AVX2 | ~9.2 GiB/s (~2.3x scalar) |
+| SSE2 | ~545 MiB/s — **slower** than scalar; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#simd-dispatch) for why this isn't a bug |
+
+**`Repairer::repair()`** on small, LLM-response-sized JSON — the realistic case, not the 1 MiB buffer above (`bench_repair.cpp`):
+
+| Input | Throughput | Latency |
+| --- | --- | --- |
+| Already well-formed | ~214,000 calls/sec | 4.7 µs |
+| One defect (missing closing brace) | ~129,000 calls/sec | 7.8 µs |
+| Four combined defects (unquoted key, single quotes, Python literal, missing brace) | ~22,000 calls/sec | 45.5 µs |
+
+Each additional defect costs roughly one more full re-lex pass — a few microseconds for a small document, per the simplicity-over-incremental-reparsing tradeoff in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-repair-loop).
+
+**Schema reuse** (`bench_schema_reuse.cpp`) — for this benchmark's small two-property schema, reusing a `Repairer` is only ~10% faster than rebuilding one per call (1.5 µs/call overhead at ~64K vs ~59K calls/sec); a larger schema would widen that gap, since compilation cost scales with schema size while `repair()`'s cost for the same input doesn't.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
