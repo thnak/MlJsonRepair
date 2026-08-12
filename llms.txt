@@ -52,7 +52,12 @@ transport knows when no more data is coming.
 
 - [tests/](tests): one Catch2 file per layer (`test_buffer`, `test_lexer`, `test_repair_rules`, `test_simd_classify`, `test_schema`, `test_streaming`, `test_repairer_api`) — run with `ctest --test-dir build` after building.
 
+## Benchmarks
+
+- [benchmarks/](benchmarks): opt-in (`-DMLJSONREPAIR_BUILD_BENCHMARKS=ON`, not part of `ctest`), using Catch2's built-in `BENCHMARK()`. `bench_classify.cpp` measures SIMD backend throughput — read the comment at its top before trusting a number from it: AVX2 measures a consistent win over scalar here, SSE2 does not, and that's reported honestly rather than assumed. `bench_repair.cpp` measures repair-loop throughput by defect count. `bench_schema_reuse.cpp` quantifies the reused-`Repairer`-vs-rebuild-every-call design goal the fluent builder API exists for.
+
 ## Optional
 
 - [LICENSE](LICENSE): MIT.
-- [CMakeLists.txt](CMakeLists.txt): root build configuration and options (`MLJSONREPAIR_BUILD_TESTS`, `MLJSONREPAIR_BUILD_EXAMPLES`, `MLJSONREPAIR_ENABLE_SIMD`, `MLJSONREPAIR_FORCE_SCALAR`).
+- [CMakeLists.txt](CMakeLists.txt): root build configuration and options (`MLJSONREPAIR_BUILD_TESTS`, `MLJSONREPAIR_BUILD_EXAMPLES`, `MLJSONREPAIR_BUILD_BENCHMARKS`, `MLJSONREPAIR_ENABLE_SIMD`, `MLJSONREPAIR_FORCE_SCALAR`).
+- [.github/workflows/ci.yml](.github/workflows/ci.yml): GitHub Actions matrix — Linux (GCC, Clang), Windows (real MSVC `cl.exe`), macOS on Apple Silicon (the only job that actually compiles/runs the NEON kernel) — plus a benchmarks compile-check on every push.

@@ -132,11 +132,32 @@ is a small state machine over which per-ISA kernel actually runs:
   x86 build) is excluded from the build graph entirely via
   `cmake/DetectArch.cmake`, rather than compiled and `#ifdef`-guarded.
 
-SSE2 classifies via `_mm_cmpeq_epi8` + `_mm_movemask_epi8` into 16-bit masks,
-then does 16 cheap bit tests per chunk to assign a `ByteClass` — SSE2 alone
-has no per-lane blend instruction (that's SSE4.1's `pblendvb`). AVX2 and NEON
-both classify fully in vector form via `_mm256_blendv_epi8` /
-`vbslq_u8` respectively, with no scalar bit-testing loop.
+SSE2 classifies via `_mm_cmpeq_epi8` + `_mm_movemask_epi8` into 16-bit masks
+(SSE2 alone has no per-lane blend instruction — that's SSE4.1's `pblendvb`,
+above this kernel's baseline), then assigns `ByteClass` per lane from those
+masks: a whole chunk that's "nothing special" (the common case — most JSON
+content is ordinary string/number bytes) is a single `memset` (`ByteClass::Other`
+is the zero value), and a chunk that does contain something special still
+lets each *unmatched* lane bail out after one bit test rather than working
+through the full match chain. AVX2 and NEON classify fully in vector form via
+`_mm256_blendv_epi8` / `vbslq_u8` respectively (also with the same
+all-Other-chunk fast path for AVX2, via `_mm256_testz_si256`), with no
+per-lane branching at all.
+
+**Benchmark this, don't assume it.** `benchmarks/bench_classify.cpp` measures
+these against the scalar reference, and the results are worth reading before
+trusting a "SIMD is faster" instinct: on the machine this was built on
+(Windows, Clang targeting the MSVC ABI), AVX2 is a consistent ~2.5-2.9x win,
+but SSE2 measured *slower* than scalar — by 3-7x, on both punctuation-dense
+and prose-heavy samples — even after the fast-path optimization above. This
+isn't a correctness issue (the differential test above still holds), it's
+that `-O3` already compiles the scalar `switch` into a near-optimal jump
+table, and beating that with hand-written SIMD needs a `pshufb`-based
+lookup-table classifier (SSSE3+, above the SSE2 baseline this kernel
+targets) — a masked-compare chain alone doesn't clear the bar. SSE2 stays in
+the dispatch ladder as a correct, tested fallback for pre-AVX2 x86-64 CPUs;
+its performance characteristics are simply more nuanced than "SIMD wins,"
+and this doc would rather say that plainly than repeat an unverified claim.
 
 ## Schema subset and disambiguation
 
@@ -195,4 +216,12 @@ per defect class, plus a combined-defects case and cycle/`max_iterations`
 edge cases), `test_simd_classify.cpp` (differential — every compiled-in
 backend against scalar), `test_schema.cpp`, `test_streaming.cpp`, and
 `test_repairer_api.cpp` (the public façade: builder chaining, reuse,
-copyability).
+copyability). CI (`.github/workflows/ci.yml`) runs all of it on Linux
+(GCC, Clang), Windows (real MSVC `cl.exe`), and macOS on Apple Silicon —
+the only place the NEON kernel is actually compiled and exercised, since
+there's no ARM64 machine in local development.
+
+`benchmarks/` is separate from `tests/` on purpose: it's opt-in
+(`-DMLJSONREPAIR_BUILD_BENCHMARKS=ON`), never registered with `ctest`, and
+answers "how fast," not "is it correct" — see the SIMD dispatch section
+above for why that distinction matters here specifically.

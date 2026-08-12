@@ -13,7 +13,10 @@ inline __m256i eq(__m256i chunk, char value) {
 } // namespace
 
 // Unlike SSE2, AVX2 has a per-lane blend (_mm256_blendv_epi8), so the whole
-// classification is vectorized end to end: no scalar bit-testing loop.
+// classification is vectorized end to end: no scalar bit-testing loop. Most
+// bytes in real JSON (string/number content) match none of the candidate
+// values, so a chunk that's entirely "nothing special" skips the blend
+// chain entirely via a single store of zero (ByteClass::Other == 0).
 void classify_chunk_avx2(const char* data, std::size_t length, ByteClass* out) noexcept {
     std::size_t i = 0;
     for (; i + 32 <= length; i += 32) {
@@ -30,6 +33,15 @@ void classify_chunk_avx2(const char* data, std::size_t length, ByteClass* out) n
         const __m256i close_bracket = eq(chunk, ']');
         const __m256i colon = eq(chunk, ':');
         const __m256i comma = eq(chunk, ',');
+
+        const __m256i any_special = _mm256_or_si256(
+            _mm256_or_si256(_mm256_or_si256(whitespace, quote), _mm256_or_si256(backslash, open_brace)),
+            _mm256_or_si256(_mm256_or_si256(close_brace, open_bracket), _mm256_or_si256(close_bracket,
+                _mm256_or_si256(colon, comma))));
+        if (_mm256_testz_si256(any_special, any_special)) {
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(out + i), _mm256_setzero_si256());
+            continue;
+        }
 
         __m256i result = _mm256_set1_epi8(static_cast<char>(ByteClass::Other));
         result = _mm256_blendv_epi8(result, _mm256_set1_epi8(static_cast<char>(ByteClass::Whitespace)), whitespace);
