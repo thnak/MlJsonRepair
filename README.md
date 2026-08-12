@@ -26,7 +26,7 @@ RepairResult result = repairer.repair(R"({unit: 'celsius',)"); // trailing comma
 // result.value.dump() == R"({"unit":"celsius"})"
 ```
 
-See `examples/` for a one-shot repair, a streaming session with `feed()`/`finish()`, and the agent-tool-call reuse pattern the fluent API is built around. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the repair loop, SIMD dispatch, and schema-guided disambiguation actually work under the hood.
+See `examples/` for a one-shot repair, a streaming session with `feed()`/`finish()`, and the agent-tool-call reuse pattern the fluent API is built around. See [docs/SUPPORTED_REPAIRS.md](docs/SUPPORTED_REPAIRS.md) for a verified before/after table of every defect class it fixes, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the repair loop, SIMD dispatch, and schema-guided disambiguation actually work under the hood.
 
 ## Building
 

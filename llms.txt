@@ -26,6 +26,7 @@ transport knows when no more data is coming.
 ## Docs
 
 - [README](README.md): features, a minimal usage example, build instructions and CMake options.
+- [Supported repairs](docs/SUPPORTED_REPAIRS.md): a verified before/after table of every defect class the repair loop fixes (structural, non-standard syntax, schema-guided), and what it deliberately won't try to fix.
 - [Architecture](docs/ARCHITECTURE.md): data flow, the repair loop's termination/rule-ordering rules, SIMD dispatch mechanism, the schema subset, and the streaming contract — written for anyone extending the library, not just using it.
 
 ## Public headers
