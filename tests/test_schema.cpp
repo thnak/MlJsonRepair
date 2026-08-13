@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+
 #include "mljsonrepair/lexer.hpp"
 #include "mljsonrepair/repairer.hpp"
 #include "mljsonrepair/schema.hpp"
@@ -129,4 +131,101 @@ TEST_CASE("a dangling value for a property not in the schema also falls back to 
     Repairer repairer = Repairer::builder().schema(R"({"properties":{"name":{"type":"string"}}})").build();
     RepairResult result = repairer.repair(R"({"unlisted":)");
     REQUIRE(result.value.find("unlisted")->is_null());
+}
+
+TEST_CASE("CompiledSchema parses an explicit default", "[schema]") {
+    CompiledSchema schema = CompiledSchema::parse(R"({"type":"string","default":"unknown"})");
+    REQUIRE(schema.has_default());
+    REQUIRE(schema.default_value().as_string() == "unknown");
+}
+
+TEST_CASE("CompiledSchema with no default reports has_default() false", "[schema]") {
+    CompiledSchema schema = CompiledSchema::parse(R"({"type":"string"})");
+    REQUIRE_FALSE(schema.has_default());
+}
+
+TEST_CASE("CompiledSchema parses x-no-guess", "[schema]") {
+    CompiledSchema with_flag = CompiledSchema::parse(R"({"x-no-guess":true})");
+    REQUIRE(with_flag.no_guess());
+
+    CompiledSchema without_flag = CompiledSchema::parse(R"({})");
+    REQUIRE_FALSE(without_flag.no_guess());
+}
+
+TEST_CASE("CompiledSchema::parse rejects a non-boolean x-no-guess", "[schema]") {
+    REQUIRE_THROWS_AS(CompiledSchema::parse(R"({"x-no-guess":"yes"})"), SchemaError);
+}
+
+TEST_CASE("schema-guided repair prefers an explicit default over the first enum value", "[schema]") {
+    Repairer repairer = Repairer::builder()
+                             .schema(R"({
+                                 "properties": {
+                                     "status": {"enum": ["accepted", "rejected"], "default": "rejected"}
+                                 }
+                             })")
+                             .build();
+    RepairResult result = repairer.repair(R"({"status":)");
+    REQUIRE(result.value.find("status")->as_string() == "rejected");
+}
+
+TEST_CASE("schema-guided repair prefers an explicit default over a type-based default", "[schema]") {
+    Repairer repairer = Repairer::builder()
+                             .schema(R"({"properties":{"age":{"type":"integer","default":21}}})")
+                             .build();
+    RepairResult result = repairer.repair(R"({"age":)");
+    REQUIRE(result.value.find("age")->as_number() == 21.0);
+}
+
+TEST_CASE("x-no-guess refuses to fabricate a value for a marked property", "[schema]") {
+    Repairer repairer = Repairer::builder()
+                             .schema(R"({
+                                 "properties": {
+                                     "status": {"enum": ["accepted", "rejected"], "x-no-guess": true}
+                                 }
+                             })")
+                             .build();
+    REQUIRE_THROWS_AS(repairer.repair(R"({"status":)"), ParseError);
+}
+
+TEST_CASE("has_fabricated_value is true when MissingValueRule invents a value", "[schema]") {
+    // `{"age":` needs two repairs (fill the dangling value, then close the
+    // still-missing brace) — has_fabricated_value only cares whether one of
+    // them invented a value, not the total repair count.
+    Repairer repairer = Repairer::builder().schema(R"({"properties":{"age":{"type":"integer"}}})").build();
+    RepairResult result = repairer.repair(R"({"age":)");
+    REQUIRE(result.has_fabricated_value);
+    REQUIRE(result.value.find("age")->as_number() == 0.0);
+
+    const bool any_missing_value_note =
+        std::any_of(result.repairs.begin(), result.repairs.end(),
+                    [](const RepairNote& note) { return note.kind == AnomalyKind::MissingValue; });
+    REQUIRE(any_missing_value_note);
+}
+
+TEST_CASE("has_fabricated_value is false when repair only fixes syntax", "[schema]") {
+    Repairer repairer = Repairer::builder().build();
+    RepairResult result = repairer.repair(R"({"a":1,})"); // trailing comma only
+    REQUIRE(result.was_malformed);
+    REQUIRE_FALSE(result.has_fabricated_value);
+    REQUIRE(result.repairs[0].kind == AnomalyKind::TrailingComma);
+}
+
+TEST_CASE("has_fabricated_value is false for already well-formed input", "[schema]") {
+    Repairer repairer = Repairer::builder().build();
+    RepairResult result = repairer.repair(R"({"a":1})");
+    REQUIRE_FALSE(result.has_fabricated_value);
+    REQUIRE(result.repairs.empty());
+}
+
+TEST_CASE("x-no-guess only refuses the marked property, not others in the same document", "[schema]") {
+    Repairer repairer = Repairer::builder()
+                             .schema(R"({
+                                 "properties": {
+                                     "status": {"enum": ["accepted", "rejected"], "x-no-guess": true},
+                                     "name": {"type": "string"}
+                                 }
+                             })")
+                             .build();
+    RepairResult result = repairer.repair(R"({"name":)");
+    REQUIRE(result.value.find("name")->as_string().empty());
 }

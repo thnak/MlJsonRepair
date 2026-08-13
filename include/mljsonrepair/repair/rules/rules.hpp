@@ -33,14 +33,16 @@ public:
 };
 
 // Fills a dangling object value (a key whose colon is immediately followed
-// by end-of-input, e.g. `{"a":1,"b":`) with a type-appropriate default —
-// looked up in the schema's root-level `properties[key]` when a schema is
-// configured (using the property's first listed type, or its first enum
-// value if it has one), or `null` otherwise. No rule based on bracket
-// balancing or comma trimming can repair this pattern: there is no value
-// to complete, only one to invent, which is exactly the kind of ambiguity
-// schema-awareness exists to resolve. Deliberately only resolves root-level
-// property names, not full nested paths.
+// by end-of-input, e.g. `{"a":1,"b":`) with a default — looked up in the
+// schema's root-level `properties[key]` when a schema is configured (using
+// the property's explicit `default` if it has one, else its first `enum`
+// value, else its first listed type), or `null` otherwise. No rule based on
+// bracket balancing or comma trimming can repair this pattern: there is no
+// value to complete, only one to invent, which is exactly the kind of
+// ambiguity schema-awareness exists to resolve. Deliberately only resolves
+// root-level property names, not full nested paths. A property marked
+// `"x-no-guess": true` is never filled — try_fix() declines instead, so the
+// repair loop reports failure rather than fabricating a value for it.
 class MissingValueRule final : public RepairRule {
 public:
     [[nodiscard]] AnomalyKind kind() const noexcept override;

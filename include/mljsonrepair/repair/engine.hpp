@@ -5,22 +5,36 @@
 #include <string_view>
 #include <vector>
 
+#include "mljsonrepair/anomaly.hpp"
 #include "mljsonrepair/value.hpp"
 
 namespace mljsonrepair {
 
 class CompiledSchema;
 
-// A single repair applied by the RepairEngine's fixed-point loop.
+// A single repair applied by the RepairEngine's fixed-point loop. `kind` is
+// the AnomalyKind of the rule that produced it — most kinds only
+// reinterpret/relocate bytes already present in the input (e.g. removing a
+// trailing comma, closing an unterminated string), but
+// AnomalyKind::MissingValue means the rule invented a value that was not in
+// the input at all (see RepairResult::has_fabricated_value).
 struct RepairNote {
     std::string description;
     std::size_t offset;
+    AnomalyKind kind;
 };
 
 struct RepairResult {
     JsonValue value;
     std::vector<RepairNote> repairs;
     bool was_malformed = false;
+    // True if any applied repair invented a value not present in the input
+    // (MissingValueRule filling a dangling object value), as opposed to
+    // repairs that only reformat/relocate bytes the model already produced.
+    // A tool-call caller that wants to fast-fail on fabricated fields — even
+    // when the schema didn't mark the property "x-no-guess" — should check
+    // this before executing repaired output as a real transaction.
+    bool has_fabricated_value = false;
 };
 
 // The repair layer loop: attempts a strict parse, and on failure asks each

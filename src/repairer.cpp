@@ -19,6 +19,16 @@ struct Repairer::Impl {
 namespace {
 
 RepairResult run_repair(std::string_view text, const Repairer::Impl& impl) {
+    if (impl.strict) {
+        // No repair loop at all: parse_strict() either succeeds outright
+        // (nothing to report — an already-valid document isn't "repaired")
+        // or throws ParseError, which propagates to the caller unchanged.
+        // This is what makes strict() a hard fail-closed switch rather than
+        // a softer "repair but flag it" policy.
+        RepairResult result;
+        result.value = parse_strict(text);
+        return result;
+    }
     const CompiledSchema* schema = impl.schema.has_value() ? &(*impl.schema) : nullptr;
     RepairEngine engine(impl.max_iterations, schema);
     return engine.repair(text);

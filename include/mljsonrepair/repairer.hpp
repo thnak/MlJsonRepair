@@ -21,6 +21,19 @@ class RepairerBuilder {
 public:
     RepairerBuilder& schema(std::string_view json_schema_text);
     RepairerBuilder& max_iterations(int value);
+
+    // When true, repair() and StreamingRepairer::finish() never run the
+    // repair loop at all — they behave exactly like a plain parse_strict()
+    // call, throwing ParseError on any malformed input instead of
+    // attempting a fix. This is the per-tool "safe to auto-repair or not"
+    // switch: build one Repairer per tool/schema and set strict(true) for
+    // tools where a fabricated or reinterpreted field is unacceptable (a
+    // fast, hard fail-closed policy), and leave it false (the default) for
+    // tools where auto-repair is an acceptable trade for availability. For
+    // a middle ground — allow repair in general but never invent a specific
+    // field's value — mark that field "x-no-guess" in the schema instead
+    // (see docs/SUPPORTED_REPAIRS.md), or inspect
+    // RepairResult::has_fabricated_value after a non-strict repair.
     RepairerBuilder& strict(bool value);
 
     [[nodiscard]] Repairer build() const;

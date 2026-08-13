@@ -162,7 +162,8 @@ and this doc would rather say that plainly than repeat an unverified claim.
 ## Schema subset and disambiguation
 
 `CompiledSchema` (`schema.hpp`/`schema.cpp`) parses a JSON Schema *subset* —
-`type`, `required`, `properties`, `items`, `enum` — into an immutable tree of
+`type`, `required`, `properties`, `items`, `enum`, `default` — plus one
+vendor extension, `x-no-guess`, into an immutable tree of
 `shared_ptr<const CompiledSchema>` nodes. `$ref`, `allOf`, `anyOf`, `oneOf`,
 and `not` are explicitly rejected with `SchemaError` rather than silently
 ignored, so a schema author never has a false sense that an unsupported
@@ -178,13 +179,63 @@ Right now exactly one rule consults the schema: `MissingValueRule`
 a `:` immediately followed by end-of-input, e.g. `{"a":1,"b":` — a pattern no
 bracket-balancing or comma-trimming rule can repair, because there is no
 value to complete, only one to invent. It walks back from the colon to find
-the key's raw text, looks it up via `schema->property(key)`, and picks a
-default: the schema's first enum value if it has one, else a value matching
-its first listed type (`""`, `0`, `false`, `[]`, `{}`, `null`), or plain
-`null` if there's no schema or no matching property. This intentionally only
-resolves **root-level** property names — extending it to nested paths would
-need `RuleContext` to carry a JSON-pointer path, which nothing currently
-tracks.
+the key's raw text, looks it up via `schema->property(key)`, and (unless
+`no_guess()` is set — see below) picks a default in priority order: the
+schema's explicit `default` if it has one, else its first `enum` value, else
+a value matching its first listed type (`""`, `0`, `false`, `[]`, `{}`,
+`null`), or plain `null` if there's no schema or no matching property. This
+intentionally only resolves **root-level** property names — extending it to
+nested paths would need `RuleContext` to carry a JSON-pointer path, which
+nothing currently tracks.
+
+`x-no-guess` exists because "pick the first enum value" is a fine default
+for a low-stakes field but a bad one for a status/decision field — the enum
+order reflects how the schema author happened to write it, not any signal
+about the correct outcome, and a repair layer that turns a truncated
+response into `status: "accepted"` has silently manufactured a decision the
+model never made (see the repair-vs-verification distinction this design
+choice is drawn from: [arXiv:2607.18261](https://arxiv.org/abs/2607.18261)).
+When a property's compiled schema has `no_guess() == true`,
+`MissingValueRule::try_fix()` returns `std::nullopt` instead of proposing a
+fix — same contract as any other rule declining. The engine then either
+finds no other rule that explains the error and rethrows the original
+`ParseError`, or `UnbalancedBracketsRule` closes the enclosing brackets first
+(leaving the colon still dangling), which fails to parse on the next
+iteration and *then* finds nothing to fix it. Either path ends in
+`ParseError` propagating to the caller — never a fabricated value for that
+property.
+
+## Per-tool repair policy and validation reporting
+
+`x-no-guess` is per-field. Two coarser controls exist for a caller managing
+several `Repairer`s across several tool schemas, where some tools should
+never be auto-repaired at all and others just need post-hoc visibility into
+what a repair actually did:
+
+- `RepairerBuilder::strict(bool)` (`repairer.hpp`/`repairer.cpp`) was present
+  in the API from the start but, until this was wired up, was stored and
+  never read — a dead flag. `run_repair()` in `repairer.cpp` now branches on
+  `impl.strict`: when true, it calls `parse_strict()` directly and returns
+  its result or lets `ParseError` propagate, never constructing a
+  `RepairEngine` at all. This makes a strict `Repairer` behave identically
+  to a plain strict parse — the per-tool "don't even try to repair this"
+  switch — while keeping the same `Repairer`/`StreamingRepairer` API a
+  non-strict caller uses, so a tool can move between the two policies
+  without call-site changes. `StreamingRepairer::finish()` goes through the
+  same `run_repair()`, so `strict(true)` applies to streaming sessions too;
+  `feed()` is unaffected, since it already never invokes `RepairEngine`
+  (see below).
+- `RepairNote` (`repair/engine.hpp`) now carries the `AnomalyKind` of the
+  rule that produced it, and `RepairEngine::repair()` (`repair/engine.cpp`)
+  computes `RepairResult::has_fabricated_value` as `true` iff any note's
+  `kind == AnomalyKind::MissingValue` — the only rule that invents a value
+  rather than reformatting/relocating bytes already in the input. This is
+  the softer counterpart to `strict()`: a non-strict `Repairer` still
+  attempts every repair, but the caller can inspect
+  `RepairResult::has_fabricated_value` afterward and apply its own
+  fast-fail policy (reject, re-prompt, route to a domain verifier) for
+  tools where a guessed field specifically — not a reformatted one — is
+  unacceptable, without pre-annotating every property `x-no-guess`.
 
 ## Streaming contract
 

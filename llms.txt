@@ -8,11 +8,22 @@ parser fails, `RepairEngine` catches the error, asks a prioritized list of
 from scratch. It repeats until the document is valid, no rule can explain
 the remaining error, or a fix would reverse an earlier one (cycle
 detection), or `max_iterations` is hit. An optional JSON Schema subset
-(`type`/`required`/`properties`/`items`/`enum`) is compiled once via
+(`type`/`required`/`properties`/`items`/`enum`/`default`, plus the
+`x-no-guess` vendor extension) is compiled once via
 `Repairer::builder()...build()` and consulted to resolve repairs a
 schema-blind pass cannot make on its own — e.g. filling a dangling object
-value (`{"age":` with nothing after the colon) with a type- or
-enum-appropriate default instead of `null`. Byte-level scanning is
+value (`{"age":` with nothing after the colon) with an explicit `default`,
+or an enum- or type-appropriate one, instead of `null` — except for a
+property marked `"x-no-guess": true`, which is never fabricated;
+`MissingValueRule` declines and the repair loop fails closed instead.
+`RepairerBuilder::strict(bool)` is the coarser, per-`Repairer` version of
+the same idea: a strict `Repairer` skips the repair loop entirely and
+throws on any malformed input, for tools where no repair at all is
+acceptable. For tools that do allow repair, `RepairResult::has_fabricated_value`
+(and each `RepairResult::repairs` entry's `AnomalyKind kind`) reports
+after the fact whether a value was invented rather than reformatted, so a
+caller can fast-fail on that without pre-declaring `x-no-guess` everywhere.
+Byte-level scanning is
 runtime-dispatched to SSE2/AVX2 (x86) or NEON (ARM) SIMD kernels, verified
 against a scalar reference in differential tests, with the scalar path
 always available as a fallback. Streaming input goes through

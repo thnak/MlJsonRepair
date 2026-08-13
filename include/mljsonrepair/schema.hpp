@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -49,6 +50,19 @@ public:
     [[nodiscard]] bool has_enum() const noexcept;
     [[nodiscard]] const std::vector<JsonValue>& enum_values() const noexcept;
 
+    // The standard JSON Schema "default" keyword. When present, MissingValueRule
+    // prefers this over an enum's first value or a type-based default.
+    [[nodiscard]] bool has_default() const noexcept;
+    [[nodiscard]] const JsonValue& default_value() const noexcept;
+
+    // MlJsonRepair vendor extension "x-no-guess" (boolean). Marks a property
+    // as one MissingValueRule must never invent a value for — e.g. a status
+    // or decision field where a fabricated value (even a schema-conformant
+    // one) could be silently treated as a real decision downstream. When
+    // set, a dangling value for this property is left unresolved and
+    // repair() raises ParseError instead of guessing.
+    [[nodiscard]] bool no_guess() const noexcept;
+
 private:
     CompiledSchema() = default;
     static CompiledSchema from_value(const JsonValue& value, int depth = 0);
@@ -58,6 +72,8 @@ private:
     std::vector<std::pair<std::string, std::shared_ptr<CompiledSchema>>> properties_;
     std::shared_ptr<CompiledSchema> items_;
     std::vector<JsonValue> enum_values_;
+    std::optional<JsonValue> default_value_;
+    bool no_guess_ = false;
 };
 
 } // namespace mljsonrepair

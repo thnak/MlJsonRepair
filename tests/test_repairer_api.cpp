@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "mljsonrepair/lexer.hpp"
 #include "mljsonrepair/repairer.hpp"
 
 using namespace mljsonrepair;
@@ -39,5 +40,26 @@ TEST_CASE("Repairer streaming session parses once finished", "[repairer]") {
     REQUIRE(session.feed("1}") == FeedStatus::WellFormed);
 
     RepairResult result = session.finish();
+    REQUIRE(result.value.find("a")->as_number() == 1.0);
+}
+
+TEST_CASE("strict(true) repairs well-formed JSON normally", "[repairer]") {
+    Repairer repairer = Repairer::builder().strict(true).build();
+    RepairResult result = repairer.repair(R"({"a":1})");
+    REQUIRE(result.value.find("a")->as_number() == 1.0);
+    REQUIRE_FALSE(result.was_malformed);
+}
+
+TEST_CASE("strict(true) throws instead of repairing malformed JSON", "[repairer]") {
+    Repairer repairer = Repairer::builder().strict(true).build();
+    REQUIRE_THROWS_AS(repairer.repair(R"({"a":1,})"), ParseError);   // trailing comma
+    REQUIRE_THROWS_AS(repairer.repair(R"({"a":1)"), ParseError);     // missing brace
+    REQUIRE_THROWS_AS(repairer.repair(R"({'a': 1})"), ParseError);   // single quotes
+}
+
+TEST_CASE("strict(false) (the default) still repairs malformed JSON", "[repairer]") {
+    Repairer repairer = Repairer::builder().strict(false).build();
+    RepairResult result = repairer.repair(R"({"a":1,})");
+    REQUIRE(result.was_malformed);
     REQUIRE(result.value.find("a")->as_number() == 1.0);
 }

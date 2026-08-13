@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "mljsonrepair/lexer.hpp"
 #include "mljsonrepair/repairer.hpp"
 
 using namespace mljsonrepair;
@@ -67,6 +68,24 @@ TEST_CASE("streaming session is bound to the parent Repairer's compiled schema",
 
     RepairResult result = session.finish();
     REQUIRE(result.value.find("age")->as_number() == 0.0);
+}
+
+TEST_CASE("strict(true) makes finish() throw instead of repairing a truncated stream", "[streaming]") {
+    Repairer repairer = Repairer::builder().strict(true).build();
+    StreamingRepairer session = repairer.open_stream();
+    REQUIRE(session.feed(R"({"a":1,"b":[1,2)") == FeedStatus::Pending);
+
+    REQUIRE_THROWS_AS(session.finish(), ParseError);
+}
+
+TEST_CASE("strict(true) still lets finish() succeed once the stream is already well-formed", "[streaming]") {
+    Repairer repairer = Repairer::builder().strict(true).build();
+    StreamingRepairer session = repairer.open_stream();
+    REQUIRE(session.feed(R"({"a":1})") == FeedStatus::WellFormed);
+
+    RepairResult result = session.finish();
+    REQUIRE(result.value.find("a")->as_number() == 1.0);
+    REQUIRE_FALSE(result.was_malformed);
 }
 
 TEST_CASE("a Repairer can open multiple independent streaming sessions", "[streaming]") {

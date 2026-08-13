@@ -93,6 +93,17 @@ CompiledSchema CompiledSchema::from_value(const JsonValue& value, int depth) {
         schema.enum_values_ = enum_values->as_array();
     }
 
+    if (const JsonValue* default_value = value.find("default")) {
+        schema.default_value_ = *default_value;
+    }
+
+    if (const JsonValue* no_guess = value.find("x-no-guess")) {
+        if (!no_guess->is_boolean()) {
+            throw SchemaError("schema 'x-no-guess' must be a boolean");
+        }
+        schema.no_guess_ = no_guess->as_boolean();
+    }
+
     return schema;
 }
 
@@ -157,6 +168,18 @@ bool CompiledSchema::has_enum() const noexcept {
 
 const std::vector<JsonValue>& CompiledSchema::enum_values() const noexcept {
     return enum_values_;
+}
+
+bool CompiledSchema::has_default() const noexcept {
+    return default_value_.has_value();
+}
+
+const JsonValue& CompiledSchema::default_value() const noexcept {
+    return *default_value_;
+}
+
+bool CompiledSchema::no_guess() const noexcept {
+    return no_guess_;
 }
 
 } // namespace mljsonrepair
